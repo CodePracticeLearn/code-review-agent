@@ -5,7 +5,7 @@ Usage:
   python -m code_review_agent.cli https://github.com/owner/repo
 """
 from __future__ import annotations
-import sys
+import os, sys
 from dotenv import load_dotenv
 load_dotenv()
 from rich.console    import Console
@@ -13,9 +13,10 @@ from rich.panel      import Panel
 from rich.table      import Table
 from rich.progress   import Progress, SpinnerColumn, TextColumn
 from rich.markdown   import Markdown
+from rich.prompt     import Confirm
 from rich            import box
 
-from .agent import run
+from .agent import fetch_repo, review_code, create_pr, AgentState
 
 console = Console()
 
@@ -64,6 +65,10 @@ def _issues_table(issues: list[dict]):
     console.print(t)
 
 
+def _step(msg: str):
+    console.print(f"[dim]⟳[/dim]  {msg}")
+
+
 def main():
     if len(sys.argv) < 2:
         console.print("[red]Usage:[/red]  python -m code_review_agent.cli <github-repo-url>")
@@ -71,23 +76,46 @@ def main():
 
     repo_url = sys.argv[1]
     _banner()
+    console.print()
 
-    with Progress(
-        SpinnerColumn(), TextColumn("[progress.description]{task.description}"),
-        console=console, transient=True,
-    ) as progress:
-        task = progress.add_task("Fetching repo files from GitHub…", total=None)
-        # We call run() — it blocks, but we update description between internal steps
-        # via a wrapper that re-uses the same progress bar
-        result = run(repo_url)
+    state: AgentState = {
+        "repo_url":  repo_url,
+        "files":     {},
+        "review":    None,
+        "pr_url":    "",
+        "error":     "",
+    }
 
-    if result.get("error"):
-        console.print(f"\n[bold red]Error:[/bold red] {result['error']}")
-        sys.exit(1)
+    # ── Step 1: Fetch ─────────────────────────────────────────────────────
+    with Progress(SpinnerColumn(), TextColumn("{task.description}"),
+                  console=console, transient=False) as prog:
+        t = prog.add_task("[cyan]Fetching repo files from GitHub…[/cyan]", total=None)
+        state = fetch_repo(state)
+        if state.get("error"):
+            prog.stop()
+            console.print(f"\n[bold red]Error:[/bold red] {state['error']}")
+            sys.exit(1)
+        n_files = len(state["files"])
+        prog.update(t, description=f"[green]✓ Fetched {n_files} file(s) from GitHub[/green]")
+        prog.stop()
 
-    review = result["review"]
+    # ── Step 2: Review ────────────────────────────────────────────────────
+    with Progress(SpinnerColumn(), TextColumn("{task.description}"),
+                  console=console, transient=False) as prog:
+        t = prog.add_task(
+            f"[cyan]Sending {n_files} file(s) to Claude for review…[/cyan]", total=None
+        )
+        state = review_code(state)
+        if state.get("error"):
+            prog.stop()
+            console.print(f"\n[bold red]Error:[/bold red] {state['error']}")
+            sys.exit(1)
+        prog.update(t, description="[green]✓ Code review complete[/green]")
+        prog.stop()
 
-    # ── Summary ──────────────────────────────────────────────────────────
+    review = state["review"]
+
+    # ── Summary ───────────────────────────────────────────────────────────
     console.print()
     console.print(Panel(
         Markdown(review.summary),
@@ -95,7 +123,6 @@ def main():
         border_style="green",
     ))
 
-    # ── Stats ─────────────────────────────────────────────────────────────
     total   = len(review.issues)
     n_crit  = sum(1 for i in review.issues if i.get("severity") == "critical")
     n_fixed = len(review.fixed_files)
@@ -105,21 +132,36 @@ def main():
         f"[bold green]{n_fixed}[/bold green] file(s) auto-fixed\n"
     )
 
-    # ── Issues table ──────────────────────────────────────────────────────
     if review.issues:
         _issues_table(review.issues)
 
-    # ── PR link ───────────────────────────────────────────────────────────
-    pr_url = result.get("pr_url", "")
-    if pr_url:
-        console.print()
-        console.print(Panel(
-            f"[link={pr_url}]{pr_url}[/link]",
-            title="[bold green]✅ Pull Request Created[/bold green]",
-            border_style="green",
-        ))
-    elif n_fixed == 0:
-        console.print("[dim]No auto-fixable issues found — no PR created.[/dim]")
+    # ── Step 3: PR (optional) ─────────────────────────────────────────────
+    if n_fixed == 0:
+        console.print("\n[dim]No auto-fixable issues — no PR created.[/dim]")
+        return
+
+    console.print()
+    if not Confirm.ask(f"  Create a PR with fixes for [bold]{n_fixed}[/bold] file(s)?"):
+        console.print("[dim]  Skipped PR creation.[/dim]")
+        return
+
+    with Progress(SpinnerColumn(), TextColumn("{task.description}"),
+                  console=console, transient=False) as prog:
+        t = prog.add_task("[cyan]Forking repo and opening PR on GitHub…[/cyan]", total=None)
+        state = create_pr(state)
+        if state.get("error"):
+            prog.stop()
+            console.print(f"\n[bold red]Error:[/bold red] {state['error']}")
+            sys.exit(1)
+        prog.update(t, description="[green]✓ Pull request created[/green]")
+        prog.stop()
+
+    console.print()
+    console.print(Panel(
+        f"[link={state['pr_url']}]{state['pr_url']}[/link]",
+        title="[bold green]✅ Pull Request Created[/bold green]",
+        border_style="green",
+    ))
 
 
 if __name__ == "__main__":
