@@ -1,6 +1,6 @@
 """Claude-powered code review — returns structured issues + fixed file contents."""
 from __future__ import annotations
-import json, re
+import json, os, re
 from dataclasses import dataclass, field
 import anthropic
 
@@ -46,16 +46,16 @@ class ReviewResult:
 
 
 class CodeReviewer:
-    def __init__(self, api_key: str, model: str = "claude-opus-4-5"):
+    def __init__(self, api_key: str, model: str = ""):
         self.client = anthropic.Anthropic(api_key=api_key)
-        self.model  = model
+        self.model  = model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 
     def review(self, files: dict[str, str]) -> ReviewResult:
         files_block = "\n\n".join(
             f"### {path}\n```\n{content}\n```"
             for path, content in files.items()
         )
-        prompt = USER_PROMPT.format(files_block=files_block)
+        prompt = USER_PROMPT.replace("{files_block}", files_block)
 
         msg = self.client.messages.create(
             model=self.model,
@@ -65,11 +65,12 @@ class CodeReviewer:
         )
 
         raw = msg.content[0].text.strip()
-        # Strip markdown fences if the model added them despite the instruction
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
-
-        data = json.loads(raw)
+        # Claude sometimes wraps JSON in fences or adds preamble text.
+        # Find the outermost { ... } regardless of surrounding content.
+        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
+        if not json_match:
+            raise ValueError(f"No JSON found in Claude response: {raw[:300]}")
+        data = json.loads(json_match.group())
         return ReviewResult(
             summary=data.get("summary", ""),
             issues=data.get("issues", []),
