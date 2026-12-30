@@ -1,6 +1,7 @@
 """GitHub operations — fetch files, fork repo, push fixes, create PR."""
 from __future__ import annotations
 import base64, re, time
+from datetime import datetime
 from pathlib import Path
 from github import Github, GithubException
 
@@ -75,7 +76,7 @@ class GitHubClient:
         except GithubException:
             fork = self.gh.get_repo(f"{self.user.login}/{name}")
 
-        branch = "ai-code-review-fixes"
+        branch = f"ai-review-{datetime.utcnow().strftime('%Y%m%d-%H%M%S')}"
         base_sha = fork.get_git_ref(f"heads/{fork.default_branch}").object.sha
 
         # Create branch (idempotent)
