@@ -28,16 +28,16 @@ class AgentState(TypedDict):
 
 # ── Nodes ──────────────────────────────────────────────────────────────────
 
-def _gh(state: AgentState) -> GitHubClient:
+def _gh() -> GitHubClient:
     return GitHubClient(os.environ["GITHUB_TOKEN"])
 
-def _reviewer(state: AgentState) -> CodeReviewer:
+def _reviewer() -> CodeReviewer:
     return CodeReviewer(os.environ["ANTHROPIC_API_KEY"])
 
 
 def fetch_repo(state: AgentState) -> AgentState:
     try:
-        files = _gh(state).fetch_repo_files(state["repo_url"])
+        files = _gh().fetch_repo_files(state["repo_url"])
         return {**state, "files": files}
     except Exception as e:
         return {**state, "error": str(e)}
@@ -49,7 +49,7 @@ def review_code(state: AgentState) -> AgentState:
     if not state["files"]:
         return {**state, "error": "No code files found in this repository."}
     try:
-        result = _reviewer(state).review(state["files"])
+        result = _reviewer().review(state["files"])
         return {**state, "review": result}
     except Exception as e:
         return {**state, "error": str(e)}
@@ -62,7 +62,7 @@ def create_pr(state: AgentState) -> AgentState:
     if not review.fixed_files:
         return {**state, "pr_url": ""}    # nothing to push
     try:
-        url = _gh(state).create_pr(
+        url = _gh().create_pr(
             state["repo_url"],
             review.fixed_files,
             review.pr_body,
