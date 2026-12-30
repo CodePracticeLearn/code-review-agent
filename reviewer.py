@@ -1,6 +1,6 @@
 """Claude-powered code review — returns structured issues + fixed file contents."""
 from __future__ import annotations
-import json, os, re
+import json, os
 from dataclasses import dataclass, field
 import anthropic
 
@@ -47,8 +47,10 @@ class ReviewResult:
 
 class CodeReviewer:
     def __init__(self, api_key: str, model: str = ""):
+        if not api_key:
+            raise ValueError("ANTHROPIC_API_KEY is not set or is empty.")
         self.client = anthropic.Anthropic(api_key=api_key)
-        self.model  = model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        self.model  = model or os.getenv("ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
 
     def review(self, files: dict[str, str]) -> ReviewResult:
         files_block = "\n\n".join(
@@ -64,16 +66,41 @@ class CodeReviewer:
             messages=[{"role": "user", "content": prompt}],
         )
 
+        if not msg.content:
+            raise ValueError("Claude returned an empty response (no content blocks).")
+
         raw = msg.content[0].text.strip()
-        # Claude sometimes wraps JSON in fences or adds preamble text.
-        # Find the outermost { ... } regardless of surrounding content.
-        json_match = re.search(r'\{.*\}', raw, re.DOTALL)
-        if not json_match:
-            raise ValueError(f"No JSON found in Claude response: {raw[:300]}")
-        data = json.loads(json_match.group())
+        data = self._extract_json(raw)
         return ReviewResult(
             summary=data.get("summary", ""),
             issues=data.get("issues", []),
             fixed_files=data.get("fixed_files", {}),
             pr_body=data.get("pr_body", data.get("summary", "")),
         )
+
+    @staticmethod
+    def _extract_json(raw: str) -> dict:
+        """Extract the first complete JSON object from raw text.
+
+        Tries a direct parse first, then falls back to scanning for the
+        opening brace and using JSONDecoder.raw_decode() so that greedy
+        regex issues with nested braces are avoided.
+        """
+        # Fast path: the entire response is valid JSON.
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            pass
+
+        # Slow path: find the first '{' and decode from there.
+        start = raw.find("{")
+        if start == -1:
+            raise ValueError(f"No JSON object found in Claude response: {raw[:300]}")
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(raw, start)
+            return obj
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Failed to parse JSON from Claude response: {exc}\n"
+                f"Response prefix: {raw[:300]}"
+            ) from exc

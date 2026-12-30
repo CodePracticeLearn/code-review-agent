@@ -19,7 +19,7 @@ app = FastAPI(
 
 
 class ReviewRequest(BaseModel):
-    repo_url: str
+    repo_url: AnyHttpUrl
 
 
 class IssueOut(BaseModel):
@@ -41,11 +41,14 @@ class ReviewResponse(BaseModel):
 
 @app.post("/review", response_model=ReviewResponse)
 def review_repo(req: ReviewRequest) -> ReviewResponse:
-    result = run(req.repo_url)
+    result = run(str(req.repo_url))
     if result.get("error"):
         raise HTTPException(status_code=400, detail=result["error"])
 
     review = result["review"]
+    if review is None:
+        raise HTTPException(status_code=500, detail="Review result unavailable.")
+
     return ReviewResponse(
         summary=review.summary,
         issues=[IssueOut(**i) for i in review.issues],

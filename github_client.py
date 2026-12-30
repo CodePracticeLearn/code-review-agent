@@ -53,7 +53,13 @@ class GitHubClient:
             elif item.type == "file":
                 ext = Path(item.path).suffix.lower()
                 if ext in CODE_EXTENSIONS and item.size < MAX_FILE_SIZE:
-                    raw = base64.b64decode(item.content).decode("utf-8", errors="ignore")
+                    # item.content is None for files the API didn't inline.
+                    if item.content is None:
+                        continue
+                    # GitHub base64-encodes with line breaks; strip them first.
+                    raw = base64.b64decode(
+                        item.content.replace("\n", "")
+                    ).decode("utf-8", errors="ignore")
                     acc[item.path] = raw
 
     # ── PR ─────────────────────────────────────────────────────────────────
@@ -68,21 +74,25 @@ class GitHubClient:
         owner, name = _parse_url(repo_url)
         original    = self.gh.get_repo(f"{owner}/{name}")
 
-        # Fork (idempotent)
+        # Fork (idempotent — 422 means it already exists)
         try:
             fork = self.user.create_fork(original)
             time.sleep(3)                               # GitHub needs a moment after fork
-        except GithubException:
-            fork = self.gh.get_repo(f"{self.user.login}/{name}")
+        except GithubException as e:
+            if e.status == 422:
+                fork = self.gh.get_repo(f"{self.user.login}/{name}")
+            else:
+                raise
 
         branch = "ai-code-review-fixes"
         base_sha = fork.get_git_ref(f"heads/{fork.default_branch}").object.sha
 
-        # Create branch (idempotent)
+        # Create branch (idempotent — 422 means it already exists)
         try:
             fork.create_git_ref(f"refs/heads/{branch}", base_sha)
-        except GithubException:
-            pass
+        except GithubException as e:
+            if e.status != 422:
+                raise
 
         # Push each fixed file
         for fpath, new_content in fixed_files.items():
