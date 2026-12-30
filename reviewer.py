@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json, os, re
 from dataclasses import dataclass, field
-import anthropic
+import httpx
 
 SYSTEM_PROMPT = """\
 You are a senior software engineer doing a thorough code review.
@@ -47,8 +47,14 @@ class ReviewResult:
 
 class CodeReviewer:
     def __init__(self, api_key: str, model: str = ""):
-        self.client = anthropic.Anthropic(api_key=api_key)
-        self.model  = model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        self.model = model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        base = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/")
+        self._url = f"{base}/v1/messages"
+        self._headers = {
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        }
 
     def review(self, files: dict[str, str]) -> ReviewResult:
         files_block = "\n\n".join(
@@ -57,14 +63,19 @@ class CodeReviewer:
         )
         prompt = USER_PROMPT.replace("{files_block}", files_block)
 
-        msg = self.client.messages.create(
-            model=self.model,
-            max_tokens=8192,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
+        msg = httpx.post(
+            self._url,
+            headers=self._headers,
+            json={
+                "model":      self.model,
+                "max_tokens": 8192,
+                "system":     SYSTEM_PROMPT,
+                "messages":   [{"role": "user", "content": prompt}],
+            },
+            timeout=120.0,
         )
-
-        raw = msg.content[0].text.strip()
+        msg.raise_for_status()
+        raw = msg.json()["content"][0]["text"].strip()
         # Claude sometimes wraps JSON in fences or adds preamble text.
         # Find the outermost { ... } regardless of surrounding content.
         json_match = re.search(r'\{.*\}', raw, re.DOTALL)
